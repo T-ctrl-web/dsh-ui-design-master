@@ -7,10 +7,16 @@
  */
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { BUNDLED_SKILL_RANK } from '@deepseek-ai/dsh-skill'
+// DSH 适配：不运行时 import '@deepseek-ai/dsh-skill'。
+// 第三方插件以 link: 方式装进 profile 时，模块从插件自己的真实目录解析，
+// 拿不到宿主内置的那份 @deepseek-ai/dsh-skill（它还有 dsh-scope/dsh-llm 等
+// peer 依赖）。这里只用到这个打包 skill 提供者的优先级常量，内联即可。
+// 取值与 @deepseek-ai/dsh-skill 的 BUNDLED_SKILL_RANK 一致（600）。
 import type { SkillCandidate, SkillDefinition, SkillProvider } from '@deepseek-ai/dsh-skill'
 import type { Context } from '@deepseek-ai/cordis'
 import { DOMAINS } from './catalog'
+
+const BUNDLED_SKILL_RANK = 600
 
 /** 提供者名（保留名之外的唯一标识）。 */
 export const PROVIDER_NAME = 'ui-design-master'

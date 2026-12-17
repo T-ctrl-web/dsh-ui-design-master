@@ -6,59 +6,61 @@
  * - 注册设置命名空间：设置 → 插件配置 → UI 设计大师，可整体开关与按领域筛选。
  * - 注册 Web API：`/ui-design/api/catalog` 向客户端面板提供领域目录。
  */
-import { settingsNamespace } from '@deepseek-ai/dsh-settings'
-import z from 'schemastery'
+import z from '@deepseek-ai/schemastery'
 import { DOMAINS, domainPrompt, type DomainCard } from './catalog'
 import { registerSkillProvider, ALL_SKILL_META } from './skills'
 
-/** 设置命名空间 id（同时是加载器配置 id）。 */
-const NS = 'ui-design-master'
+/**
+ * Mark a config field as live-editable. On DSH 0.3 with
+ * `@deepseek-ai/schemastery` the parsed value of such a field is a `Volatile`
+ * reference (`.get()` returns the current immutable snapshot), so `apply`
+ * must unwrap it at the point of use instead of reading it as a plain value.
+ */
+const volatile = <T extends { volatile(): unknown }>(schema: T): T => schema.volatile() as unknown as T
 
 /** 用户可编辑的设置：整体开关 + 启用的领域（空 = 全部）。 */
 const SettingsSchema = z.object({
-	enabled: z.boolean().default(true),
-	domains: z.array(z.string()).default([])
+	enabled: volatile(z.boolean().default(true)),
+	domains: volatile(z.array(z.string()).default([]))
 })
 
 /** cordis 插件名。 */
 const name = 'ui-design-master'
 
 /** 需要的宿主服务。 */
-const inject = ['skills', 'settings', 'webServer', 'webRuntime']
+// Settings forms are derived from this plugin's Config by DSH itself; the
+// plugin only needs the skill registry and the Web server.
+const inject = ['skills', 'webServer']
 
 /** 插件配置（loader 行级配置，与设置同构）。 */
 const Config = SettingsSchema
 
+/** Resolve the current value of a possibly-volatile config field. */
+function liveValue(value: unknown): unknown {
+	if (value !== null && typeof value === 'object' && typeof (value as { get?: unknown }).get === 'function') {
+		return (value as { get(): unknown }).get()
+	}
+	return value
+}
+
 function resolveConfig(config: unknown) {
-	const cfg = (config ?? {}) as { enabled?: unknown; domains?: unknown }
+	const cfg = (config ?? {}) as Record<string, unknown>
+	const enabled = liveValue(cfg.enabled)
+	const domains = liveValue(cfg.domains)
 	return {
-		enabled: cfg.enabled !== false,
-		domains: Array.isArray(cfg.domains)
-			? cfg.domains.filter((value: unknown): value is string => typeof value === 'string')
+		enabled: enabled !== false,
+		domains: Array.isArray(domains)
+			? domains.filter((value: unknown): value is string => typeof value === 'string')
 			: []
 	}
 }
 
-function readSettings(ctx: any) {
-	try {
-		const scope = ctx.get('settings')
-		if (scope === undefined) return null
-		const ns = settingsNamespace(NS)
-		const descriptor = scope.describe({ redactSecrets: true }).find((candidate: { ns: unknown }) => candidate.ns === ns)
-		const value = descriptor?.value
-		return typeof value === 'object' && value !== null ? value : null
-	} catch {
-		return null
-	}
-}
-
 /** 由设置推导的 skill 启用判定。 */
-function makeIsEnabled(ctx: any): (name: string) => boolean {
+function makeIsEnabled(readConfig: () => { enabled: boolean; domains: string[] }): (name: string) => boolean {
 	return (skillName: string) => {
-		const settings = readSettings(ctx)
-		const enabled = settings?.enabled ?? true
-		if (!enabled) return false
-		const selected = Array.isArray(settings?.domains) && settings.domains.length > 0 ? settings.domains : null
+		const settings = readConfig()
+		if (!settings.enabled) return false
+		const selected = settings.domains.length > 0 ? settings.domains : null
 		if (selected === null) return true
 		return selected.includes(skillName)
 	}
@@ -83,17 +85,13 @@ function writeJson(res: any, status: number, body: unknown) {
 }
 
 function apply(ctx: any, configValue: unknown) {
-	const config = resolveConfig(configValue)
-
-	// 设置命名空间（设置 → 插件配置）
-	ctx.inject(['settings'], (sctx: any) => {
-		sctx.settings.register(settingsNamespace(NS), SettingsSchema, {
-			base: { enabled: config.enabled, domains: config.domains }
-		})
-	})
-
 	// Skill 提供者（模型可加载的设计技能）
-	ctx.effect(() => registerSkillProvider(ctx, makeIsEnabled(ctx)), 'dsh-ui-design-master: register skill provider')
+	// Read the live Volatile references on every discovery so a settings edit
+	// (settings.update → loader/volatile-update) takes effect immediately.
+	ctx.effect(
+		() => registerSkillProvider(ctx, makeIsEnabled(() => resolveConfig(configValue))),
+		'dsh-ui-design-master: register skill provider'
+	)
 
 	// Web API：客户端面板数据
 	ctx.effect(
@@ -103,7 +101,7 @@ function apply(ctx: any, configValue: unknown) {
 				path: '/ui-design/api',
 				handler: async (req: any, res: any) => {
 					const origin = req.headers.origin
-					const hostUrl = ctx.webRuntime?.hostUrl
+					const hostUrl = (ctx.get?.('webRuntime') as { hostUrl?: string } | undefined)?.hostUrl ?? ctx.webServer?.getOrigin?.()
 					if (typeof origin === 'string' && hostUrl !== undefined) {
 						try {
 							if (new URL(origin).host !== new URL(hostUrl).host) {

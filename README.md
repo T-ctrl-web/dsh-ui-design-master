@@ -14,6 +14,9 @@
 
 </div>
 
+> **兼容版本**：v0.2.0 起适配 DeepSeek Harness `0.3.0-rc.3`（`engines.dsh: ^0.3.0-rc.3`）。
+> 配置字段改用 `@deepseek-ai/schemastery` 的 volatile 引用，可在 DSH 0.3 的设置页实时开关整体功能、筛选启用领域。
+
 ---
 
 ## ✨ 它解决了什么
